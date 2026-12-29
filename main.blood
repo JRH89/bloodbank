@@ -1,0 +1,349 @@
+namespace bloodbank
+
+@derive(Copy, Eq)
+priv enum Cmd {
+    Install
+    Search
+    List
+    Update
+    Uninstall
+    Doctor
+    Mcp
+    Help
+    Version
+}
+
+priv struct CliArgs {
+    cmd: Cmd = .Help
+    targets: Vec<str> = []
+    from_source: bool = false
+    force: bool = false
+    all: bool = false
+    offline: bool = false
+    quiet: bool = false
+    bin_dir: str = ""
+    manifest_path: str = ""
+    format: OutputFormat = .Text
+    color: bool = true
+}
+
+priv fn help_text() -> str {
+    let out = std.bytes.Bytes.with_capacity(1400)
+    out.push_str("bloodbank v$VERSION — Zero-Recipe CLI Tool Installer & Manager for Blood\n\n")
+    out.push_str("USAGE:\n")
+    out.push_str("  bloodbank install <SPEC...> [OPTIONS]   Install Blood CLI tool(s) into ~/.blood/bin\n")
+    out.push_str("  bloodbank search  [QUERY]   [OPTIONS]   Search the Blood ecosystem catalog\n")
+    out.push_str("  bloodbank list              [OPTIONS]   List installed Blood tools & versions\n")
+    out.push_str("  bloodbank update  [NAME|--all]          Upgrade installed tool(s) to latest release\n")
+    out.push_str("  bloodbank uninstall <NAME>              Remove an installed tool binary & receipt\n")
+    out.push_str("  bloodbank doctor            [OPTIONS]   Verify Blood toolchain, PATH, & SHA-256 integrity\n")
+    out.push_str("  bloodbank mcp                           Start the MCP stdio server for coding agents\n\n")
+    out.push_str("SPECS:\n")
+    out.push_str("  lancet                  Short name from the blood.so / awesome-blood catalog\n")
+    out.push_str("  JRH89/vein@v1.0.1       GitHub owner/repo with optional @tag\n")
+    out.push_str("  . or ./my-tool          Build and install a local Blood package onto PATH\n\n")
+    out.push_str("OPTIONS:\n")
+    out.push_str("  --from-source           Skip prebuilt release binary and compile via `blood build`\n")
+    out.push_str("  --all                   Update all installed tools (with `update`)\n")
+    out.push_str("  --offline               Use built-in / cached catalog only\n")
+    out.push_str("  --bin-dir <DIR>         Override install directory (default: ~/.blood/bin)\n")
+    out.push_str("  --manifest <FILE>       Override manifest path (default: ~/.blood/bloodbank.json)\n")
+    out.push_str("  --json                  Emit structured JSON output\n")
+    out.push_str("  -q, --quiet             Suppress progress messages on stderr\n")
+    out.push_str("  --no-color              Disable ANSI colors\n")
+    out.push_str("  -h, --help              Show this help\n")
+    out.push_str("  -V, --version           Show version\n")
+    out.to_str() ?? ""
+}
+
+priv fn parse_cli(args: [str], default_color: bool) -> CliArgs fails { BankError } {
+    let out = CliArgs { color: default_color }
+    if args.len() == 0 {
+        out.cmd = .Help
+        return out
+    }
+    let first = args[0]
+    let start: u64 = 1
+    if first == "install" || first == "add" || first == "i" { out.cmd = .Install }
+    else if first == "search" || first == "find" || first == "s" { out.cmd = .Search }
+    else if first == "list" || first == "ls" { out.cmd = .List }
+    else if first == "update" || first == "upgrade" || first == "up" { out.cmd = .Update }
+    else if first == "uninstall" || first == "remove" || first == "rm" { out.cmd = .Uninstall }
+    else if first == "doctor" || first == "check" { out.cmd = .Doctor }
+    else if first == "mcp" { out.cmd = .Mcp }
+    else if first == "help" || first == "-h" || first == "--help" { out.cmd = .Help; return out }
+    else if first == "version" || first == "-V" || first == "--version" { out.cmd = .Version; return out }
+    else {
+        fail BankError { message: "unknown command '$first' (try `bloodbank --help`)" }
+    }
+
+    let i = start
+    while i < args.len() {
+        let a = args[i]
+        if a == "-h" || a == "--help" { out.cmd = .Help; return out }
+        else if a == "-V" || a == "--version" { out.cmd = .Version; return out }
+        else if a == "--from-source" || a == "--source" { out.from_source = true }
+        else if a == "--force" || a == "-f" { out.force = true }
+        else if a == "--all" || a == "-a" { out.all = true }
+        else if a == "--offline" { out.offline = true }
+        else if a == "-q" || a == "--quiet" { out.quiet = true }
+        else if a == "--json" { out.format = .Json; out.color = false }
+        else if a == "--no-color" { out.color = false }
+        else if a == "--bin-dir" {
+            i += 1
+            if i >= args.len() { fail BankError { message: "--bin-dir requires a path" } }
+            out.bin_dir = args[i].clone()
+        } else if a == "--manifest" {
+            i += 1
+            if i >= args.len() { fail BankError { message: "--manifest requires a path" } }
+            out.manifest_path = args[i].clone()
+        } else if a.starts_with("-") {
+            fail BankError { message: "unknown option '$a' (try `bloodbank --help`)" }
+        } else {
+            out.targets.push(a.clone())
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn write_stdout(s: str) needs { std.sys.Stdio } {
+    let raw = std.bytes.of_str(s)
+    if (try std.sys.Stdio.write_out(raw.view_of())).is_err() {
+        std.sys.Stdio.eprintln("bloodbank: failed to write stdout")
+    }
+}
+
+priv fn c_green(color: bool, s: str) -> str { if color { "\x1b[32m$s\x1b[0m" } else { s.clone() } }
+priv fn c_red(color: bool, s: str) -> str { if color { "\x1b[31m$s\x1b[0m" } else { s.clone() } }
+priv fn c_cyan(color: bool, s: str) -> str { if color { "\x1b[36m$s\x1b[0m" } else { s.clone() } }
+priv fn c_dim(color: bool, s: str) -> str { if color { "\x1b[90m$s\x1b[0m" } else { s.clone() } }
+priv fn c_bold(color: bool, s: str) -> str { if color { "\x1b[1m$s\x1b[0m" } else { s.clone() } }
+
+priv fn run_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let raw_args = std.os.args()
+    let no_color = std.sys.Env.var("NO_COLOR").is_some()
+    let cli = parse_cli(raw_args.view_of(), !no_color) catch {
+        BankError { message } => {
+            std.sys.Stdio.eprintln("bloodbank: error: $message")
+            return 2
+        }
+    }
+
+    match cli.cmd {
+        .Help => {
+            write_stdout(help_text())
+            return 0
+        }
+        .Version => {
+            write_stdout("bloodbank $VERSION\n")
+            return 0
+        }
+        .Mcp => return run_mcp_server()
+        .Search => {
+            let query = if cli.targets.is_empty() { "" } else { std.text.join(cli.targets, " ") }
+            let cat = load_catalog(cli.offline)
+            let hits = search_catalog(query, cat.view_of())
+            if cli.format == .Json {
+                let buf = std.bytes.Bytes.with_capacity(512)
+                std.json.encode_pretty_into(hits, std.json.PrettyOptions { indent: 2 }, mut buf)
+                buf.push_byte('\n')
+                write_stdout(buf.to_str() ?? "[]\n")
+                return 0
+            }
+            if hits.is_empty() {
+                write_stdout("No Blood tools matched '$query'. You can still install any GitHub repo via `bloodbank install owner/repo`.\n")
+                return 0
+            }
+            let out = std.bytes.Bytes.with_capacity(1024)
+            out.push_str("${c_bold(cli.color, "bloodbank catalog")} (${hits.len()} matches)\n\n")
+            for e in hits {
+                out.push_str("  ${c_cyan(cli.color, e.name)}  ${c_dim(cli.color, e.repo)}  ${c_dim(cli.color, "[${e.category}]")}\n")
+                out.push_str("    ${e.description}\n")
+            }
+            write_stdout(out.to_str() ?? "")
+            return 0
+        }
+        .List => {
+            let mp = if cli.manifest_path.is_empty() { default_manifest_path() } else { cli.manifest_path.clone() }
+            let m = load_manifest(mp) catch {
+                BankError { message } => {
+                    std.sys.Stdio.eprintln("bloodbank: error: $message")
+                    return 1
+                }
+            }
+            if cli.format == .Json {
+                let buf = std.bytes.Bytes.with_capacity(512)
+                std.json.encode_pretty_into(m, std.json.PrettyOptions { indent: 2 }, mut buf)
+                buf.push_byte('\n')
+                write_stdout(buf.to_str() ?? "{}\n")
+                return 0
+            }
+            if m.tools.is_empty() {
+                write_stdout("No Blood tools installed yet. Try `bloodbank install lancet vein serum` or `bloodbank search`.\n")
+                return 0
+            }
+            let out = std.bytes.Bytes.with_capacity(512)
+            out.push_str("${c_bold(cli.color, "Installed Blood tools")} (${m.tools.len()})\n\n")
+            for t in m.tools {
+                out.push_str("  ${c_green(cli.color, t.name)} ${t.version}  ${c_dim(cli.color, "[${t.method}]")}  ${c_cyan(cli.color, t.repo)}\n")
+                out.push_str("    ${c_dim(cli.color, t.bin_path)}\n")
+            }
+            write_stdout(out.to_str() ?? "")
+            return 0
+        }
+        .Install => {
+            if cli.targets.is_empty() {
+                std.sys.Stdio.eprintln("bloodbank: error: `install` requires at least one tool spec (e.g. `bloodbank install lancet`)")
+                return 2
+            }
+            let opts = InstallOptions {
+                from_source: cli.from_source
+                force: cli.force
+                offline: cli.offline
+                bin_dir: cli.bin_dir.clone()
+                manifest_path: cli.manifest_path.clone()
+                quiet: cli.quiet || cli.format == .Json
+                color: cli.color
+            }
+            let installed: Vec<InstalledTool> = []
+            for spec in cli.targets {
+                let t = install_tool(spec, opts) catch {
+                    BankError { message } => {
+                        std.sys.Stdio.eprintln("bloodbank: error installing '$spec': $message")
+                        return 1
+                    }
+                }
+                installed.push(t)
+            }
+            if cli.format == .Json {
+                let buf = std.bytes.Bytes.with_capacity(512)
+                std.json.encode_pretty_into(installed, std.json.PrettyOptions { indent: 2 }, mut buf)
+                buf.push_byte('\n')
+                write_stdout(buf.to_str() ?? "[]\n")
+                return 0
+            }
+            for t in installed {
+                write_stdout("${c_green(cli.color, "✓")} installed ${c_bold(cli.color, t.name)} ${t.version} (${t.method}) -> ${c_cyan(cli.color, t.bin_path)}\n")
+            }
+            return 0
+        }
+        .Update => {
+            let mp = if cli.manifest_path.is_empty() { default_manifest_path() } else { cli.manifest_path.clone() }
+            let m = load_manifest(mp) catch {
+                BankError { message } => {
+                    std.sys.Stdio.eprintln("bloodbank: error: $message")
+                    return 1
+                }
+            }
+            let specs: Vec<str> = []
+            if cli.all || cli.targets.is_empty() {
+                for t in m.tools {
+                    if t.repo.starts_with("local:") {
+                        specs.push(slice_str(t.repo, 6, t.repo.len()))
+                    } else {
+                        specs.push(t.repo.clone())
+                    }
+                }
+            } else {
+                for name in cli.targets {
+                    if find_installed(m, name) is .Some(t) {
+                        if t.repo.starts_with("local:") {
+                            specs.push(slice_str(t.repo, 6, t.repo.len()))
+                        } else {
+                            specs.push(t.repo.clone())
+                        }
+                    } else {
+                        std.sys.Stdio.eprintln("bloodbank: error: tool '$name' is not installed")
+                        return 1
+                    }
+                }
+            }
+            if specs.is_empty() {
+                write_stdout("No installed tools to update.\n")
+                return 0
+            }
+            let opts = InstallOptions {
+                from_source: cli.from_source
+                force: true
+                offline: cli.offline
+                bin_dir: cli.bin_dir.clone()
+                manifest_path: mp
+                quiet: cli.quiet || cli.format == .Json
+                color: cli.color
+            }
+            let updated: Vec<InstalledTool> = []
+            for sp in specs {
+                let t = install_tool(sp, opts) catch {
+                    BankError { message } => {
+                        std.sys.Stdio.eprintln("bloodbank: error updating '$sp': $message")
+                        return 1
+                    }
+                }
+                updated.push(t)
+            }
+            if cli.format == .Json {
+                let buf = std.bytes.Bytes.with_capacity(512)
+                std.json.encode_pretty_into(updated, std.json.PrettyOptions { indent: 2 }, mut buf)
+                buf.push_byte('\n')
+                write_stdout(buf.to_str() ?? "[]\n")
+                return 0
+            }
+            for t in updated {
+                write_stdout("${c_green(cli.color, "✓")} updated ${c_bold(cli.color, t.name)} -> ${t.version} (${t.method})\n")
+            }
+            return 0
+        }
+        .Uninstall => {
+            if cli.targets.is_empty() {
+                std.sys.Stdio.eprintln("bloodbank: error: `uninstall` requires a tool name")
+                return 2
+            }
+            let removed_list: Vec<InstalledTool> = []
+            for name in cli.targets {
+                let r = uninstall_tool(name, cli.bin_dir, cli.manifest_path) catch {
+                    BankError { message } => {
+                        std.sys.Stdio.eprintln("bloodbank: error: $message")
+                        return 1
+                    }
+                }
+                removed_list.push(r)
+            }
+            if cli.format == .Json {
+                let buf = std.bytes.Bytes.with_capacity(256)
+                std.json.encode_pretty_into(removed_list, std.json.PrettyOptions { indent: 2 }, mut buf)
+                buf.push_byte('\n')
+                write_stdout(buf.to_str() ?? "[]\n")
+                return 0
+            }
+            for r in removed_list {
+                write_stdout("${c_green(cli.color, "✓")} uninstalled ${c_bold(cli.color, r.name)} (${r.bin_path})\n")
+            }
+            return 0
+        }
+        .Doctor => {
+            let rep = run_doctor(cli.bin_dir, cli.manifest_path)
+            if cli.format == .Json {
+                let buf = std.bytes.Bytes.with_capacity(512)
+                std.json.encode_pretty_into(rep, std.json.PrettyOptions { indent: 2 }, mut buf)
+                buf.push_byte('\n')
+                write_stdout(buf.to_str() ?? "{}\n")
+                return if rep.ok { 0 } else { 1 }
+            }
+            let out = std.bytes.Bytes.with_capacity(512)
+            out.push_str("${c_bold(cli.color, "bloodbank doctor")} v$VERSION\n\n")
+            for chk in rep.checks {
+                let badge = if chk.ok { c_green(cli.color, "✓") } else { c_red(cli.color, "✗") }
+                out.push_str("  $badge ${c_bold(cli.color, chk.name)}: ${chk.detail}\n")
+            }
+            write_stdout(out.to_str() ?? "")
+            return if rep.ok { 0 } else { 1 }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run_cli()
+    }
+}

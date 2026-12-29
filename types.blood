@@ -1,0 +1,239 @@
+namespace bloodbank
+
+pub const VERSION: str = "1.0.0"
+
+pub struct BankError {
+    pub message: str
+}
+
+@derive(Copy, Eq)
+pub enum OutputFormat {
+    Text
+    Json
+}
+
+pub struct ToolSpec {
+    pub raw: str = ""
+    pub name: str = ""
+    pub repo: str = ""
+    pub tag: str = ""
+    pub local_path: str = ""
+    pub is_local: bool = false
+}
+
+@derive(std.Json)
+pub struct CatalogEntry {
+    pub name: str = ""
+    pub repo: str = ""
+    pub description: str = ""
+    pub category: str = ""
+    pub url: str = ""
+}
+
+@derive(std.Json)
+pub struct InstalledTool {
+    pub name: str = ""
+    pub repo: str = ""
+    pub version: str = ""
+    pub method: str = ""
+    pub bin_path: str = ""
+    pub sha256: str = ""
+}
+
+@derive(std.Json)
+pub struct BankManifest {
+    pub schema_version: u64 = 1
+    pub tools: Vec<InstalledTool> = []
+}
+
+@derive(std.Json)
+pub struct DoctorCheck {
+    pub name: str = ""
+    pub ok: bool = false
+    pub detail: str = ""
+}
+
+@derive(std.Json)
+pub struct DoctorReport {
+    pub tool: str = "bloodbank"
+    pub version: str = "1.0.0"
+    pub ok: bool = true
+    pub checks: Vec<DoctorCheck> = []
+}
+
+pub struct InstallOptions {
+    pub from_source: bool = false
+    pub force: bool = false
+    pub offline: bool = false
+    pub bin_dir: str = ""
+    pub manifest_path: str = ""
+    pub quiet: bool = false
+    pub color: bool = true
+}
+
+/// ASCII lowercase helper for case-insensitive search and name matching.
+pub fn to_lower_ascii(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b >= 65 && b <= 90 {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// Extracts a slice of `s` from byte `start` to `end` safely.
+pub fn slice_str(s: str, start: u64, end: u64) -> str {
+    let bytes = std.bytes.of_str(s)
+    let lo = std.num.min(start, bytes.len())
+    let hi = std.num.min(end, bytes.len())
+    if lo >= hi { return "" }
+    let out = std.bytes.Bytes.with_capacity(hi - lo)
+    out.push_bytes(bytes.view_of()[lo..hi])
+    out.to_str() ?? ""
+}
+
+/// Splits a spec like `JRH89/lancet@v1.0.1` or `lancet@v1.0.1` or `.` or a GitHub URL.
+pub fn parse_spec(raw_in: str) -> ToolSpec {
+    let raw = raw_in.trim()
+    if raw == "." || raw == ".." || raw.starts_with("./") || raw.starts_with("../") || raw.starts_with("/") {
+        return ToolSpec {
+            raw: raw.clone()
+            local_path: raw
+            is_local: true
+        }
+    }
+
+    // Strip https://github.com/ prefix if present
+    let cleaned = raw.clone()
+    if cleaned.starts_with("https://github.com/") {
+        cleaned = slice_str(cleaned, 19, cleaned.len())
+    } else if cleaned.starts_with("http://github.com/") {
+        cleaned = slice_str(cleaned, 18, cleaned.len())
+    }
+    if cleaned.ends_with(".git") && cleaned.len() > 4 {
+        cleaned = slice_str(cleaned, 0, cleaned.len() - 4)
+    }
+    if cleaned.ends_with("/") && cleaned.len() > 1 {
+        cleaned = slice_str(cleaned, 0, cleaned.len() - 1)
+    }
+
+    // Split optional @tag suffix
+    let target = cleaned.clone()
+    let tag = ""
+    let at_pos = cleaned.find("@") ?? cleaned.len()
+    if at_pos < cleaned.len() {
+        target = slice_str(cleaned, 0, at_pos)
+        tag = slice_str(cleaned, at_pos + 1, cleaned.len())
+    }
+
+    // Check for owner/repo
+    let slash_pos = target.find("/") ?? target.len()
+    if slash_pos < target.len() {
+        let repo_name = slice_str(target, slash_pos + 1, target.len())
+        // Trim any extra path segments after owner/repo
+        let extra = repo_name.find("/") ?? repo_name.len()
+        if extra < repo_name.len() {
+            repo_name = slice_str(repo_name, 0, extra)
+            let owner = slice_str(target, 0, slash_pos)
+            target = "$owner/$repo_name"
+        }
+        return ToolSpec {
+            raw
+            name: to_lower_ascii(repo_name)
+            repo: target
+            tag
+        }
+    }
+
+    ToolSpec {
+        raw
+        name: to_lower_ascii(target)
+        tag
+    }
+}
+
+/// Parses a quoted string field like `name: "lancet"` from `package.blood`.
+pub fn parse_package_field(src: str, field: str) -> Option<str> {
+    for raw_line in src.lines() {
+        let line = raw_line.trim()
+        if line.starts_with("//") { continue }
+        let prefix = "$field:"
+        if !line.starts_with(prefix) { continue }
+        let rest = slice_str(line, prefix.len(), line.len()).trim()
+        if !rest.starts_with("\"") { continue }
+        let after_q = slice_str(rest, 1, rest.len())
+        let end_q = after_q.find("\"") ?? after_q.len()
+        if end_q < after_q.len() {
+            return .Some(slice_str(after_q, 0, end_q))
+        }
+    }
+    .None
+}
+
+/// Maps `uname -s` and `uname -m` to Blood release archive target strings.
+pub fn detect_target(os_name: str, arch_name: str) -> str {
+    let os = os_name.trim()
+    let arch = arch_name.trim()
+    if os == "Linux" {
+        if arch == "x86_64" || arch == "amd64" { return "linux-x86_64" }
+        if arch == "aarch64" || arch == "arm64" { return "linux-arm64" }
+    } else if os == "Darwin" {
+        if arch == "arm64" || arch == "aarch64" { return "macos-arm64" }
+        if arch == "x86_64" { return "macos-x86_64" }
+    }
+    "${to_lower_ascii(os)}-${to_lower_ascii(arch)}"
+}
+
+/// Extracts the expected 64-char hex SHA-256 for `filename` from a `SHA256SUMS.txt` file.
+pub fn parse_sha256sums(content: str, filename: str) -> Option<str> {
+    for raw_line in content.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let sp = line.find(" ") ?? line.len()
+        if sp >= line.len() { continue }
+        let hash = slice_str(line, 0, sp)
+        let rest = slice_str(line, sp, line.len()).trim()
+        if rest.starts_with("*") {
+            rest = slice_str(rest, 1, rest.len())
+        }
+        if rest == filename || rest.ends_with("/$filename") {
+            return .Some(to_lower_ascii(hash))
+        }
+    }
+    .None
+}
+
+/// Parses the first token of `sha256sum` / `shasum -a 256` output.
+pub fn parse_checksum_output(out: str) -> Option<str> {
+    let line = out.trim()
+    if line.is_empty() { return .None }
+    let sp = line.find(" ") ?? line.len()
+    let token = slice_str(line, 0, sp).trim()
+    if token.len() == 64 {
+        return .Some(to_lower_ascii(token))
+    }
+    .None
+}
+
+/// Parses `"tag_name": "v1.0.1"` from a GitHub Releases API JSON payload.
+pub fn parse_github_tag_name(json_text: str) -> Option<str> {
+    let needle = "\"tag_name\""
+    let pos = json_text.find(needle) ?? json_text.len()
+    if pos >= json_text.len() { return .None }
+    let after = slice_str(json_text, pos + needle.len(), json_text.len())
+    let colon = after.find(":") ?? after.len()
+    if colon >= after.len() { return .None }
+    let val = slice_str(after, colon + 1, after.len()).trim()
+    if !val.starts_with("\"") { return .None }
+    let inner = slice_str(val, 1, val.len())
+    let end_q = inner.find("\"") ?? inner.len()
+    if end_q < inner.len() {
+        return .Some(slice_str(inner, 0, end_q))
+    }
+    .None
+}

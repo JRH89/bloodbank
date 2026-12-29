@@ -1,0 +1,116 @@
+namespace bloodbank
+
+test "parse_spec handles short names, repos, tags, urls, and local paths" {
+    let s1 = parse_spec("lancet")
+    assert(!s1.is_local)
+    assert(s1.name == "lancet")
+    assert(s1.repo.is_empty())
+    assert(s1.tag.is_empty())
+
+    let s2 = parse_spec("JRH89/vein@v1.0.1")
+    assert(!s2.is_local)
+    assert(s2.repo == "JRH89/vein")
+    assert(s2.name == "vein")
+    assert(s2.tag == "v1.0.1")
+
+    let s3 = parse_spec("https://github.com/JRH89/serum.git")
+    assert(!s3.is_local)
+    assert(s3.repo == "JRH89/serum")
+    assert(s3.name == "serum")
+
+    let s4 = parse_spec(".")
+    assert(s4.is_local)
+    assert(s4.local_path == ".")
+
+    let s5 = parse_spec("./tools/custom")
+    assert(s5.is_local)
+    assert(s5.local_path == "./tools/custom")
+}
+
+test "parse_package_field extracts name and version" {
+    let src = "Package {\n    // comment\n    name: \"lancet\"\n    version: \"1.0.1\"\n    entry: \"lancet.main\"\n}\n"
+    let n = parse_package_field(src, "name") ?? ""
+    let v = parse_package_field(src, "version") ?? ""
+    assert(n == "lancet")
+    assert(v == "1.0.1")
+}
+
+test "detect_target maps host os and arch" {
+    assert(detect_target("Linux", "x86_64") == "linux-x86_64")
+    assert(detect_target("Linux", "aarch64") == "linux-arm64")
+    assert(detect_target("Darwin", "arm64") == "macos-arm64")
+}
+
+test "parse_sha256sums matches archive filename" {
+    let sums = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  lancet-linux-x86_64.tar.gz\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *vein-linux-x86_64.tar.gz\n"
+    let h1 = parse_sha256sums(sums, "lancet-linux-x86_64.tar.gz") ?? ""
+    let h2 = parse_sha256sums(sums, "vein-linux-x86_64.tar.gz") ?? ""
+    assert(h1 == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    assert(h2 == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+    assert(parse_sha256sums(sums, "missing.tar.gz").is_none())
+}
+
+test "parse_github_tag_name extracts latest release tag" {
+    let body = "{\"id\": 123, \"tag_name\": \"v1.0.1\", \"draft\": false}"
+    let tag = parse_github_tag_name(body) ?? ""
+    assert(tag == "v1.0.1")
+}
+
+test "parse_awesome_readme and search_catalog work end to end" {
+    let md = "## Developer Tools\n- [lancet](https://github.com/JRH89/lancet) — Incremental mutation testing for Blood\n- [vein](https://github.com/JRH89/vein) - Semantic Git diff for Blood\n"
+    let parsed = parse_awesome_readme(md)
+    assert(parsed.len() == 2)
+    assert(parsed[0].name == "lancet")
+    assert(parsed[0].repo == "JRH89/lancet")
+    assert(parsed[0].category == "Developer Tools")
+
+    let hits = search_catalog("mutation", parsed.view_of())
+    assert(hits.len() == 1)
+    assert(hits[0].name == "lancet")
+}
+
+test "manifest save, load, upsert, and remove round-trip" {
+    provide { std.sys.Host } {
+        let tmp_res = try std.r#test.TempDir.with_prefix("bloodbank-test")
+        let .Ok(tmp) = tmp_res else {
+            assert(false)
+            return
+        }
+        let p = std.path.join(tmp.path(), "bloodbank.json")
+        let m = (try load_manifest(p)).ok() ?? BankManifest {}
+        assert(m.tools.is_empty())
+
+        upsert_tool(mut m, InstalledTool {
+            name: "lancet"
+            repo: "JRH89/lancet"
+            version: "v1.0.1"
+            method: "binary"
+            bin_path: "/tmp/lancet"
+            sha256: "abc123"
+        })
+        assert((try save_manifest(p, m)).is_ok())
+
+        let loaded = (try load_manifest(p)).ok() ?? BankManifest {}
+        assert(loaded.tools.len() == 1)
+        assert(loaded.tools[0].name == "lancet")
+        assert(loaded.tools[0].version == "v1.0.1")
+
+        // Upsert updates existing entry rather than duplicating
+        upsert_tool(mut loaded, InstalledTool {
+            name: "lancet"
+            repo: "JRH89/lancet"
+            version: "v1.0.2"
+            method: "binary"
+            bin_path: "/tmp/lancet"
+            sha256: "def456"
+        })
+        assert(loaded.tools.len() == 1)
+        assert(loaded.tools[0].version == "v1.0.2")
+
+        let removed = remove_tool(mut loaded, "lancet")
+        assert(removed.is_some())
+        assert(loaded.tools.is_empty())
+
+        let _ = try tmp.close()
+    }
+}

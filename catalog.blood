@@ -1,0 +1,200 @@
+namespace bloodbank
+
+pub const AWESOME_BLOOD_URL: str = "https://raw.githubusercontent.com/neiii/awesome-blood/main/README.md"
+
+/// Curated offline catalog of core Blood CLI tools so `bloodbank` works even offline.
+pub fn builtin_catalog() -> Vec<CatalogEntry> {
+    let entries: Vec<CatalogEntry> = []
+    entries.push(CatalogEntry {
+        name: "lancet"
+        repo: "JRH89/lancet"
+        description: "Incremental mutation testing, interactive TUI explorer, and MCP server for Blood"
+        category: "Developer Tools"
+        url: "https://github.com/JRH89/lancet"
+    })
+    entries.push(CatalogEntry {
+        name: "vein"
+        repo: "JRH89/vein"
+        description: "Semantic Git diff & typed effect/capability drift auditor for Blood"
+        category: "Developer Tools"
+        url: "https://github.com/JRH89/vein"
+    })
+    entries.push(CatalogEntry {
+        name: "serum"
+        repo: "JRH89/serum"
+        description: "Effect-aware static HTML API documentation generator (rustdoc for Blood) & llms.txt exporter"
+        category: "Developer Tools"
+        url: "https://github.com/JRH89/serum"
+    })
+    entries.push(CatalogEntry {
+        name: "bloodbank"
+        repo: "JRH89/bloodbank"
+        description: "Zero-recipe CLI tool installer & manager (cargo install for Blood)"
+        category: "Developer Tools"
+        url: "https://github.com/JRH89/bloodbank"
+    })
+    entries.push(CatalogEntry {
+        name: "thorn"
+        repo: "anomalyco/thorn"
+        description: "Anomaly's package manager and build system for CLI tools with JavaScript recipes"
+        category: "Developer Tools"
+        url: "https://github.com/anomalyco/thorn"
+    })
+    entries.push(CatalogEntry {
+        name: "bpack"
+        repo: "anomalyco/bpack"
+        description: "OCI container image builder written in Blood"
+        category: "Developer Tools"
+        url: "https://github.com/anomalyco/bpack"
+    })
+    entries
+}
+
+/// Parses GitHub tool entries from an `awesome-blood` style Markdown README.
+pub fn parse_awesome_readme(md: str) -> Vec<CatalogEntry> {
+    let entries: Vec<CatalogEntry> = []
+    let seen: Set<str> = Set.new()
+    let category = "Ecosystem"
+
+    for raw_line in md.lines() {
+        let line = raw_line.trim()
+        if line.starts_with("## ") {
+            category = slice_str(line, 3, line.len()).trim()
+            continue
+        }
+        if line.starts_with("### ") {
+            category = slice_str(line, 4, line.len()).trim()
+            continue
+        }
+        if !line.starts_with("- [") && !line.starts_with("* [") { continue }
+
+        let open_b = line.find("[") ?? line.len()
+        let close_b = line.find("](") ?? line.len()
+        if open_b >= close_b || close_b >= line.len() { continue }
+        let title = slice_str(line, open_b + 1, close_b).trim()
+        let after_url = slice_str(line, close_b + 2, line.len())
+        let close_p = after_url.find(")") ?? after_url.len()
+        if close_p >= after_url.len() { continue }
+        let url = slice_str(after_url, 0, close_p).trim()
+
+        // Only index GitHub repositories (`https://github.com/owner/repo`)
+        if !url.starts_with("https://github.com/") { continue }
+        let spec = parse_spec(url)
+        if spec.repo.is_empty() || spec.name.is_empty() { continue }
+        let key = to_lower_ascii(spec.repo)
+        if seen.contains(key) { continue }
+        let _ = seen.insert(key)
+
+        let rest = slice_str(after_url, close_p + 1, after_url.len()).trim()
+        if rest.starts_with("-") || rest.starts_with("—") || rest.starts_with("–") || rest.starts_with(":") {
+            // Strip leading separator (UTF-8 em/en dash is 3 bytes; ASCII - or : is 1 byte)
+            if rest.starts_with("—") || rest.starts_with("–") {
+                rest = slice_str(rest, 3, rest.len()).trim()
+            } else {
+                rest = slice_str(rest, 1, rest.len()).trim()
+            }
+        }
+
+        let clean_name = to_lower_ascii(spec.name)
+        let desc = if rest.is_empty() { title } else { rest }
+        entries.push(CatalogEntry {
+            name: clean_name
+            repo: spec.repo
+            description: desc
+            category: category.clone()
+            url
+        })
+    }
+    entries
+}
+
+/// Merges built-in entries with fetched catalog entries, deduplicating by repo.
+pub fn merge_catalogs(base: [CatalogEntry], extra: [CatalogEntry]) -> Vec<CatalogEntry> {
+    let out: Vec<CatalogEntry> = []
+    let seen: Set<str> = Set.new()
+    for e in base {
+        let key = to_lower_ascii(e.repo)
+        if !seen.contains(key) {
+            let _ = seen.insert(key)
+            out.push(e.clone())
+        }
+    }
+    for e in extra {
+        let key = to_lower_ascii(e.repo)
+        if !seen.contains(key) {
+            let _ = seen.insert(key)
+            out.push(e.clone())
+        }
+    }
+    out
+}
+
+/// Resolves a short tool name (like `lancet`) against the catalog.
+pub fn resolve_short_name(name: str, catalog: [CatalogEntry]) -> Option<CatalogEntry> {
+    let needle = to_lower_ascii(name.trim())
+    for e in catalog {
+        if to_lower_ascii(e.name) == needle {
+            return .Some(e.clone())
+        }
+    }
+    .None
+}
+
+/// Searches the catalog by case-insensitive substring across name, repo, description, and category.
+pub fn search_catalog(query: str, catalog: [CatalogEntry]) -> Vec<CatalogEntry> {
+    let q = to_lower_ascii(query.trim())
+    let hits: Vec<CatalogEntry> = []
+    for e in catalog {
+        if q.is_empty()
+            || to_lower_ascii(e.name).contains(q)
+            || to_lower_ascii(e.repo).contains(q)
+            || to_lower_ascii(e.description).contains(q)
+            || to_lower_ascii(e.category).contains(q)
+        {
+            hits.push(e.clone())
+        }
+    }
+    hits
+}
+
+/// Loads catalog from built-in list + cached/live awesome-blood README.
+pub fn load_catalog(offline: bool) -> Vec<CatalogEntry> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let base = builtin_catalog()
+    let cache_path = std.path.join(blood_home(), "bloodbank-catalog.md")
+
+    let md = ""
+    if !offline {
+        let cmd = std.sys.command("curl")
+        std.sys.arg(mut cmd, "-fsSL")
+        std.sys.arg(mut cmd, "--max-time")
+        std.sys.arg(mut cmd, "8")
+        std.sys.arg(mut cmd, AWESOME_BLOOD_URL)
+        let res = try std.sys.Process.run_status(cmd)
+        if res is .Ok(out) {
+            if exit_ok(out.status) && !out.stdout.is_empty() {
+                md = out.stdout
+                let dir_ok = (try std.sys.Fs.make_dir_all(blood_home())).is_ok()
+                if dir_ok {
+                    let cached_ok = (try std.sys.write_text(cache_path, md)).is_ok()
+                    if !cached_ok {
+                        // Cache write is optional; live catalog is still returned in memory.
+                        let _ = cache_path.len()
+                    }
+                }
+            }
+        }
+    }
+
+    if md.is_empty() {
+        let exists = std.sys.Fs.exists(cache_path) ?? false
+        if exists {
+            md = std.sys.Fs.read_text(cache_path) ?? ""
+        }
+    }
+
+    if md.is_empty() {
+        return base
+    }
+    let extra = parse_awesome_readme(md)
+    merge_catalogs(base.view_of(), extra.view_of())
+}

@@ -1,0 +1,435 @@
+namespace bloodbank
+
+pub fn exit_ok(st: std.sys.Exit) -> bool {
+    match st {
+        .Code { code } => code == 0
+        _ => false
+    }
+}
+
+/// Runs a command and returns stdout if it exited 0.
+pub fn run_cmd(prog: str, args: [str], cwd: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(prog)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    if !cwd.is_empty() {
+        cmd.cwd = cwd.clone()
+    }
+    let res = try std.sys.Process.run_status(cmd)
+    let .Ok(out) = res else { return .None }
+    if !exit_ok(out.status) { return .None }
+    .Some(out.stdout)
+}
+
+/// Runs a command and fails with stderr/stdout diagnostics if nonzero.
+priv fn run_cmd_checked(prog: str, args: [str], cwd: str, context: str) -> str needs { std.sys.Process } fails { BankError } {
+    let cmd = std.sys.command(prog)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    if !cwd.is_empty() {
+        cmd.cwd = cwd.clone()
+    }
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { .. } => fail BankError { message: "$context: failed to spawn '$prog'" }
+    }
+    if !exit_ok(out.status) {
+        let detail = out.stderr.trim()
+        if detail.is_empty() { detail = out.stdout.trim() }
+        if detail.is_empty() { detail = "non-zero exit status" }
+        fail BankError { message: "$context: $detail" }
+    }
+    out.stdout
+}
+
+/// Creates a temporary directory via `mktemp -d`.
+priv fn make_temp_dir(prefix: str) -> str needs { std.sys.Process } fails { BankError } {
+    let tmpl = "/tmp/${prefix}.XXXXXX"
+    let out = run_cmd_checked("mktemp", ["-d", tmpl], "", "create temp directory")?
+    out.trim()
+}
+
+/// Best-effort recursive removal of a temporary directory.
+priv fn remove_dir_rf(dir: str) needs { std.sys.Process } {
+    if dir.is_empty() || dir == "/" || dir == "/tmp" { return }
+    let _ = run_cmd("rm", ["-rf", dir.clone()], "")
+}
+
+/// Computes SHA-256 hex digest of a file using `sha256sum` or `shasum -a 256`.
+pub fn sha256_file(path: str) -> str needs { std.sys.Process } {
+    if run_cmd("sha256sum", [path.clone()], "") is .Some(out) {
+        if parse_checksum_output(out) is .Some(h) { return h }
+    }
+    if run_cmd("shasum", ["-a", "256", path.clone()], "") is .Some(out) {
+        if parse_checksum_output(out) is .Some(h) { return h }
+    }
+    ""
+}
+
+/// Detects the current host target string (e.g. `linux-x86_64`, `macos-arm64`).
+pub fn host_target() -> str needs { std.sys.Process } {
+    let os = run_cmd("uname", ["-s"], "") ?? "Linux"
+    let arch = run_cmd("uname", ["-m"], "") ?? "x86_64"
+    detect_target(os, arch)
+}
+
+/// Fetches the latest GitHub release tag for `owner/repo` via the GitHub Releases API.
+pub fn fetch_latest_tag(repo: str) -> Option<str> needs { std.sys.Process } {
+    let url = "https://api.github.com/repos/$repo/releases/latest"
+    let out = run_cmd("curl", ["-fsSL", "--max-time", "10", "-H", "Accept: application/vnd.github+json", url], "")
+    let .Some(body) = out else { return .None }
+    parse_github_tag_name(body)
+}
+
+/// Logs progress to stderr unless `quiet` is set.
+priv fn log_step(quiet: bool, msg: str) needs { std.sys.Stdio } {
+    if !quiet {
+        std.sys.Stdio.eprintln("  $msg")
+    }
+}
+
+/// Installs an executable binary into `bin_dir/<name>` with mode 0755.
+priv fn place_binary(src_bin: str, bin_dir: str, name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { BankError } {
+    std.sys.Fs.make_dir_all(bin_dir) catch {
+        std.sys.IoError { .. } => fail BankError { message: "failed to create bin dir '$bin_dir'" }
+    }
+    let dst = std.path.join(bin_dir, name)
+    let _ = run_cmd_checked("install", ["-m", "755", src_bin.clone(), dst.clone()], "", "install binary to $dst")?
+    dst
+}
+
+priv struct PrebuiltRequest {
+    repo: str
+    name: str
+    tag: str
+    target: str
+    bin_dir: str
+    quiet: bool
+}
+
+priv struct SourceBuildRequest {
+    src_dir: str
+    repo_label: str
+    fallback_name: str
+    tag_override: str
+    method: str
+    bin_dir: str
+    quiet: bool
+}
+
+/// Attempts a SHA-256 verified prebuilt binary install from GitHub Releases.
+priv fn try_install_prebuilt(req: PrebuiltRequest) -> Option<InstalledTool> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let tag = req.tag.clone()
+    if tag.is_empty() {
+        let .Some(latest) = fetch_latest_tag(req.repo) else { return .None }
+        tag = latest
+    }
+
+    let archive = "${req.name}-${req.target}.tar.gz"
+    let base = "https://github.com/${req.repo}/releases/download/$tag"
+    let archive_url = "$base/$archive"
+    let sums_url = "$base/SHA256SUMS.txt"
+
+    let tmp_res = try make_temp_dir("bloodbank-bin")
+    let .Ok(tmp) = tmp_res else { return .None }
+    defer remove_dir_rf(tmp)
+
+    let archive_path = std.path.join(tmp, archive)
+    let sums_path = std.path.join(tmp, "SHA256SUMS.txt")
+
+    log_step(req.quiet, "checking prebuilt release ${req.repo}@$tag (${req.target})...")
+    if run_cmd("curl", ["-fsSL", "--max-time", "60", archive_url, "-o", archive_path.clone()], "").is_none() {
+        return .None
+    }
+
+    // Verify SHA-256 if SHA256SUMS.txt is present
+    let actual_sha = sha256_file(archive_path)
+    if run_cmd("curl", ["-fsSL", "--max-time", "15", sums_url, "-o", sums_path.clone()], "").is_some() {
+        let sums_txt = std.sys.Fs.read_text(sums_path) ?? ""
+        if parse_sha256sums(sums_txt, archive) is .Some(expected) {
+            if !actual_sha.is_empty() && actual_sha != expected {
+                log_step(req.quiet, "WARNING: SHA-256 mismatch for $archive (expected $expected, got $actual_sha)")
+                return .None
+            }
+            log_step(req.quiet, "verified SHA-256 ($archive)")
+        }
+    }
+
+    let unpack_dir = std.path.join(tmp, "unpack")
+    if (try std.sys.Fs.make_dir_all(unpack_dir)).is_err() {
+        return .None
+    }
+    if run_cmd("tar", ["-xzf", archive_path.clone(), "-C", unpack_dir.clone()], "").is_none() {
+        return .None
+    }
+
+    let extracted_bin = std.path.join(unpack_dir, req.name)
+    let exists = std.sys.Fs.exists(extracted_bin) ?? false
+    if !exists {
+        return .None
+    }
+
+    let bin_sha = sha256_file(extracted_bin)
+    let placed_res = try place_binary(extracted_bin, req.bin_dir, req.name)
+    let .Ok(dst) = placed_res else { return .None }
+
+    .Some(InstalledTool {
+        name: req.name.clone()
+        repo: req.repo.clone()
+        version: tag
+        method: "binary"
+        bin_path: dst
+        sha256: bin_sha
+    })
+}
+
+/// Builds a Blood package in `req.src_dir` with `blood build` and installs it into `req.bin_dir`.
+priv fn build_and_install_dir(req: SourceBuildRequest) -> InstalledTool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BankError } {
+    let pkg_path = std.path.join(req.src_dir, "package.blood")
+    let pkg_exists = std.sys.Fs.exists(pkg_path) ?? false
+    if !pkg_exists {
+        fail BankError { message: "no package.blood found in '${req.src_dir}'" }
+    }
+    let pkg_src = std.sys.Fs.read_text(pkg_path) catch {
+        std.sys.IoError { .. } => fail BankError { message: "failed to read '$pkg_path'" }
+        std.Malformed { .. } => fail BankError { message: "'$pkg_path' is not valid UTF-8" }
+    }
+
+    let name = parse_package_field(pkg_src, "name") ?? req.fallback_name.clone()
+    if name.is_empty() {
+        fail BankError { message: "could not determine package name from '$pkg_path'" }
+    }
+    let version = if !req.tag_override.is_empty() {
+        req.tag_override.clone()
+    } else {
+        let v = parse_package_field(pkg_src, "version") ?? "dev"
+        if v.starts_with("v") || v == "dev" { v } else { "v$v" }
+    }
+
+    let build_tmp = make_temp_dir("bloodbank-out")?
+    defer remove_dir_rf(build_tmp)
+    let out_bin = std.path.join(build_tmp, name)
+
+    log_step(req.quiet, "building $name ($version) from source with `blood build`...")
+    let _ = run_cmd_checked("blood", ["build", "-o", out_bin.clone()], req.src_dir, "blood build failed for $name")?
+
+    let bin_sha = sha256_file(out_bin)
+    let dst = place_binary(out_bin, req.bin_dir, name)?
+
+    InstalledTool {
+        name
+        repo: req.repo_label.clone()
+        version
+        method: req.method.clone()
+        bin_path: dst
+        sha256: bin_sha
+    }
+}
+
+/// Installs a Blood CLI tool from a short catalog name, `owner/repo[@tag]`, URL, or local directory.
+pub fn install_tool(spec_raw: str, opts: InstallOptions) -> InstalledTool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BankError } {
+    let bin_dir = if opts.bin_dir.is_empty() { default_bin_dir() } else { opts.bin_dir.clone() }
+    let manifest_path = if opts.manifest_path.is_empty() { default_manifest_path() } else { opts.manifest_path.clone() }
+    let manifest = load_manifest(manifest_path)?
+
+    let spec = parse_spec(spec_raw)
+
+    // Detect local directory even if given without `./` prefix (e.g. `mytool`)
+    if !spec.is_local && spec.repo.is_empty() {
+        let local_pkg = std.path.join(spec.raw, "package.blood")
+        let has_local = std.sys.Fs.exists(local_pkg) ?? false
+        if has_local {
+            spec.is_local = true
+            spec.local_path = spec.raw.clone()
+        }
+    }
+
+    if spec.is_local {
+        let installed = build_and_install_dir(SourceBuildRequest {
+            src_dir: spec.local_path.clone()
+            repo_label: "local:${spec.local_path}"
+            fallback_name: spec.name
+            tag_override: spec.tag
+            method: "local"
+            bin_dir
+            quiet: opts.quiet
+        })?
+        upsert_tool(mut manifest, installed)
+        save_manifest(manifest_path, manifest)?
+        return installed
+    }
+
+    // Resolve short name via catalog if no `owner/repo`
+    let repo = spec.repo.clone()
+    let name = spec.name.clone()
+    if repo.is_empty() {
+        let cat = load_catalog(opts.offline)
+        if resolve_short_name(name, cat.view_of()) is .Some(entry) {
+            repo = entry.repo
+            name = entry.name
+        } else {
+            fail BankError { message: "unknown tool '$name' — pass `owner/repo` or run `bloodbank search $name`" }
+        }
+    }
+
+    // 1. Try prebuilt SHA-256 verified binary from GitHub Releases first
+    if !opts.from_source && !opts.offline {
+        let target = host_target()
+        let prebuilt_req = PrebuiltRequest {
+            repo: repo.clone()
+            name: name.clone()
+            tag: spec.tag.clone()
+            target: target.clone()
+            bin_dir: bin_dir.clone()
+            quiet: opts.quiet
+        }
+        if try_install_prebuilt(prebuilt_req) is .Some(installed) {
+            upsert_tool(mut manifest, installed)
+            save_manifest(manifest_path, manifest)?
+            return installed
+        }
+        log_step(opts.quiet, "no prebuilt $target binary found for $repo — falling back to source build")
+    }
+
+    // 2. Fallback: shallow-clone from GitHub and run `blood build`
+    if opts.offline {
+        fail BankError { message: "cannot clone '$repo' in --offline mode" }
+    }
+    let clone_dir = make_temp_dir("bloodbank-src")?
+    defer remove_dir_rf(clone_dir)
+
+    let url = "https://github.com/$repo.git"
+    let clone_args: Vec<str> = ["clone", "--depth", "1"]
+    if !spec.tag.is_empty() {
+        clone_args.push("--branch")
+        clone_args.push(spec.tag.clone())
+    }
+    clone_args.push(url)
+    clone_args.push(clone_dir.clone())
+
+    log_step(opts.quiet, "cloning $repo...")
+    let _ = run_cmd_checked("git", clone_args.view_of(), "", "git clone $repo failed")?
+
+    let installed = build_and_install_dir(SourceBuildRequest {
+        src_dir: clone_dir.clone()
+        repo_label: repo
+        fallback_name: name
+        tag_override: spec.tag
+        method: "source"
+        bin_dir
+        quiet: opts.quiet
+    })?
+    upsert_tool(mut manifest, installed)
+    save_manifest(manifest_path, manifest)?
+    installed
+}
+
+/// Removes an installed tool binary and its manifest record.
+pub fn uninstall_tool(name: str, bin_dir_in: str, manifest_path_in: str) -> InstalledTool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { BankError } {
+    let bin_dir = if bin_dir_in.is_empty() { default_bin_dir() } else { bin_dir_in.clone() }
+    let manifest_path = if manifest_path_in.is_empty() { default_manifest_path() } else { manifest_path_in.clone() }
+    let manifest = load_manifest(manifest_path)?
+
+    let .Some(removed) = remove_tool(mut manifest, name) else {
+        fail BankError { message: "tool '$name' is not installed in bloodbank" }
+    }
+
+    let bin_path = if removed.bin_path.is_empty() {
+        std.path.join(bin_dir, removed.name)
+    } else {
+        removed.bin_path.clone()
+    }
+    let exists = std.sys.Fs.exists(bin_path) ?? false
+    if exists {
+        let _ = run_cmd("rm", ["-f", bin_path], "")
+    }
+    save_manifest(manifest_path, manifest)?
+    removed
+}
+
+/// Runs environment, PATH, toolchain, and binary integrity checks.
+pub fn run_doctor(bin_dir_in: str, manifest_path_in: str) -> DoctorReport needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let bin_dir = if bin_dir_in.is_empty() { default_bin_dir() } else { bin_dir_in.clone() }
+    let manifest_path = if manifest_path_in.is_empty() { default_manifest_path() } else { manifest_path_in.clone() }
+    let checks: Vec<DoctorCheck> = []
+    let all_ok = true
+
+    // 1. Blood compiler
+    if run_cmd("blood", ["--version"], "") is .Some(v) {
+        checks.push(DoctorCheck { name: "blood", ok: true, detail: v.trim() })
+    } else {
+        all_ok = false
+        checks.push(DoctorCheck { name: "blood", ok: false, detail: "not found on PATH" })
+    }
+
+    // 2. ~/.blood/bin in PATH
+    let path_env = std.sys.Env.var("PATH") ?? ""
+    let on_path = path_env.contains(bin_dir)
+    if !on_path { all_ok = false }
+    checks.push(DoctorCheck {
+        name: "PATH"
+        ok: on_path
+        detail: if on_path { "$bin_dir is on PATH" } else { "$bin_dir is NOT on PATH — add `export PATH=\"$bin_dir:$$PATH\"`" }
+    })
+
+    // 3. Host target
+    let target = host_target()
+    checks.push(DoctorCheck { name: "target", ok: true, detail: target })
+
+    // 4. System tools (curl, git, tar)
+    let helper_tools: Vec<str> = ["curl", "git", "tar"]
+    for tool in helper_tools {
+        let found = run_cmd("which", [tool.clone()], "").is_some()
+        if !found { all_ok = false }
+        checks.push(DoctorCheck {
+            name: tool.clone()
+            ok: found
+            detail: if found { "available" } else { "missing from PATH" }
+        })
+    }
+
+    // 5. Installed tools integrity
+    let manifest_res = try load_manifest(manifest_path)
+    if manifest_res is .Ok(m) {
+        let count = m.tools.len()
+        let intact: u64 = 0
+        for t in m.tools {
+            let exists = std.sys.Fs.exists(t.bin_path) ?? false
+            if exists {
+                if t.sha256.is_empty() || sha256_file(t.bin_path) == t.sha256 {
+                    intact += 1
+                } else {
+                    all_ok = false
+                    checks.push(DoctorCheck {
+                        name: "bin:${t.name}"
+                        ok: false
+                        detail: "SHA-256 mismatch at ${t.bin_path}"
+                    })
+                }
+            } else {
+                all_ok = false
+                checks.push(DoctorCheck {
+                    name: "bin:${t.name}"
+                    ok: false
+                    detail: "missing binary at ${t.bin_path}"
+                })
+            }
+        }
+        checks.push(DoctorCheck {
+            name: "manifest"
+            ok: intact == count
+            detail: "$intact/$count installed tools verified ($manifest_path)"
+        })
+    } else {
+        all_ok = false
+        checks.push(DoctorCheck { name: "manifest", ok: false, detail: "failed to read $manifest_path" })
+    }
+
+    DoctorReport {
+        tool: "bloodbank"
+        version: VERSION
+        ok: all_ok
+        checks
+    }
+}

@@ -1,0 +1,102 @@
+namespace bloodbank
+
+/// Resolves the Blood home directory (`$BLOOD_HOME` or `$HOME/.blood`).
+pub fn blood_home() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BLOOD_HOME") is .Some(v) {
+        if !v.trim().is_empty() { return v.trim() }
+    }
+    let home = std.sys.Env.var("HOME") ?? "."
+    std.path.join(home, ".blood")
+}
+
+/// Default binary installation directory (`~/.blood/bin`).
+pub fn default_bin_dir() -> str needs { std.sys.Env } {
+    std.path.join(blood_home(), "bin")
+}
+
+/// Default manifest file path (`~/.blood/bloodbank.json`).
+pub fn default_manifest_path() -> str needs { std.sys.Env } {
+    std.path.join(blood_home(), "bloodbank.json")
+}
+
+/// Loads `bloodbank.json` or returns an empty manifest if not yet created.
+pub fn load_manifest(path: str) -> BankManifest needs { std.sys.Fs } fails { BankError } {
+    let exists = std.sys.Fs.exists(path) ?? false
+    if !exists {
+        return BankManifest {}
+    }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail BankError { message: "failed to read manifest '$path'" }
+        std.Malformed { .. } => fail BankError { message: "manifest '$path' is not valid UTF-8" }
+    }
+    if text.trim().is_empty() {
+        return BankManifest {}
+    }
+    std.json.decode<BankManifest>(text) catch {
+        std.json.Bad { .. } => fail BankError { message: "failed to parse manifest JSON at '$path'" }
+    }
+}
+
+/// Writes `bloodbank.json` pretty-printed, creating parent directories if needed.
+pub fn save_manifest(path: str, m: BankManifest) needs { std.sys.Fs } fails { BankError } {
+    let parent = std.path.parent(path) ?? ""
+    if !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent) catch {
+            std.sys.IoError { .. } => fail BankError { message: "failed to create directory '$parent'" }
+        }
+    }
+    let buf = std.bytes.Bytes.with_capacity(512)
+    let opts = std.json.PrettyOptions { indent: 2 }
+    std.json.encode_pretty_into(m, opts, mut buf)
+    buf.push_byte('\n')
+    let text = buf.to_str() ?? "{}\n"
+    std.sys.write_text(path, text) catch {
+        std.sys.IoError { .. } => fail BankError { message: "failed to write manifest '$path'" }
+    }
+}
+
+/// Inserts or updates a tool entry by name (case-insensitive).
+pub fn upsert_tool(mut m: BankManifest, tool: InstalledTool) {
+    let needle = to_lower_ascii(tool.name)
+    let next: Vec<InstalledTool> = []
+    let replaced = false
+    for existing in m.tools {
+        if to_lower_ascii(existing.name) == needle {
+            next.push(tool.clone())
+            replaced = true
+        } else {
+            next.push(existing.clone())
+        }
+    }
+    if !replaced {
+        next.push(tool.clone())
+    }
+    m.tools = next
+}
+
+/// Removes a tool entry by name and returns the removed record if present.
+pub fn remove_tool(mut m: BankManifest, name: str) -> Option<InstalledTool> {
+    let needle = to_lower_ascii(name)
+    let next: Vec<InstalledTool> = []
+    let removed: Option<InstalledTool> = .None
+    for existing in m.tools {
+        if to_lower_ascii(existing.name) == needle {
+            removed = .Some(existing.clone())
+        } else {
+            next.push(existing.clone())
+        }
+    }
+    m.tools = next
+    removed
+}
+
+/// Finds an installed tool by name.
+pub fn find_installed(m: BankManifest, name: str) -> Option<InstalledTool> {
+    let needle = to_lower_ascii(name)
+    for t in m.tools {
+        if to_lower_ascii(t.name) == needle {
+            return .Some(t.clone())
+        }
+    }
+    .None
+}
