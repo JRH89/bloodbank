@@ -783,7 +783,7 @@
         <a href="#install">Install</a>
       </div>
       <a class="nav-cta" href="https://github.com/JRH89/bloodbank" target="_blank" rel="noopener">
-        GitHub · v1.0.0 ↗
+        GitHub · v1.0.1 ↗
       </a>
     </div>
   </nav>
@@ -913,6 +913,7 @@
         <button class="mut-tab" data-wf="local">Local Package</button>
         <button class="mut-tab" data-wf="ci">CI / Reproducible</button>
         <button class="mut-tab" data-wf="mcp">bloodbank mcp</button>
+        <button class="mut-tab" data-wf="registry">Add Your Tool</button>
       </div>
 
       <div class="mut-stage">
@@ -1004,10 +1005,11 @@ bloodbank doctor</pre>
 
   <footer>
     <div class="wrap foot-inner">
-      <div><strong>bloodbank</strong> v1.0.0 · Written in pure Blood (<code>std</code> only, 867 KB) · MIT License</div>
+      <div><strong>bloodbank</strong> v1.0.1 · Written in pure Blood (<code>std</code> only, 867 KB) · MIT License</div>
       <div class="foot-links">
         <a href="https://github.com/JRH89/bloodbank" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/JRH89/bloodbank/releases/tag/v1.0.0" target="_blank" rel="noopener">Releases (v1.0.0)</a>
+        <a href="https://github.com/JRH89/bloodbank/blob/main/registry.json" target="_blank" rel="noopener">registry.json</a>
+        <a href="https://github.com/JRH89/bloodbank/releases/tag/v1.0.1" target="_blank" rel="noopener">Releases (v1.0.1)</a>
         <a href="https://blood.so/" target="_blank" rel="noopener">blood.so</a>
         <a href="https://github.com/anomalyco/blood" target="_blank" rel="noopener">Blood Lang</a>
       </div>
@@ -1060,7 +1062,7 @@ bloodbank doctor</pre>
       doctor: {
         cmd: 'bloodbank doctor',
         exit: 'exit 0 · all checks passing',
-        html: `<span class="c-b">bloodbank doctor</span> v1.0.0
+        html: `<span class="c-b">bloodbank doctor</span> v1.0.1
 
   <span class="c-g">✓</span> <span class="c-b">blood</span>: blood 0.0.25
   <span class="c-g">✓</span> <span class="c-b">PATH</span>: /home/jrh89/.blood/bin is on PATH
@@ -1163,6 +1165,22 @@ jobs:
 // - bloodbank_install { target, from_source? }  -> JSON InstalledTool receipt
 // - bloodbank_list    {}                        -> JSON manifest (~/.blood/bloodbank.json)
 // - bloodbank_doctor  {}                        -> JSON DoctorReport`,
+      },
+      registry: {
+        label: 'Add Your Tool — Open a PR to registry.json for short-name installs',
+        hint: 'github.com/JRH89/bloodbank/blob/main/registry.json',
+        code: `// Add an entry to registry.json in JRH89/bloodbank (checked before awesome-blood):
+{
+  "name": "mytool",
+  "repo": "youruser/mytool",
+  "description": "One-line description of your Blood CLI",
+  "category": "Developer Tools",
+  "url": "https://github.com/youruser/mytool"
+}
+
+// Then anyone can install your tool in one command:
+//   bloodbank install mytool
+// (Attach <name>-<os>-<arch>.tar.gz + SHA256SUMS.txt to GitHub Releases for instant binary installs)`,
       },
     };
 
