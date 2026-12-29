@@ -69,6 +69,17 @@ test "parse_awesome_readme and search_catalog work end to end" {
     assert(hits[0].name == "lancet")
 }
 
+test "parse_registry_json decodes curated registry entries and ignores malformed input" {
+    let json = "[{\"name\":\"mytool\",\"repo\":\"alice/mytool\",\"description\":\"Fast Blood CLI\",\"category\":\"Developer Tools\",\"url\":\"https://github.com/alice/mytool\"}]"
+    let entries = parse_registry_json(json)
+    assert(entries.len() == 1)
+    assert(entries[0].name == "mytool")
+    assert(entries[0].repo == "alice/mytool")
+
+    let bad = parse_registry_json("{not valid json")
+    assert(bad.is_empty())
+}
+
 test "manifest save, load, upsert, and remove round-trip" {
     provide { std.sys.Host } {
         let tmp_res = try std.r#test.TempDir.with_prefix("bloodbank-test")

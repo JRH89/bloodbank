@@ -1,0 +1,44 @@
+[
+  {
+    "name": "bloodbank",
+    "repo": "JRH89/bloodbank",
+    "description": "Zero-recipe CLI tool installer & manager (cargo install for Blood)",
+    "category": "Developer Tools",
+    "url": "https://github.com/JRH89/bloodbank"
+  },
+  {
+    "name": "lancet",
+    "repo": "JRH89/lancet",
+    "description": "Incremental mutation testing, interactive TUI explorer, and MCP server for Blood",
+    "category": "Developer Tools",
+    "url": "https://github.com/JRH89/lancet"
+  },
+  {
+    "name": "vein",
+    "repo": "JRH89/vein",
+    "description": "Semantic Git diff & typed effect/capability drift auditor for Blood",
+    "category": "Developer Tools",
+    "url": "https://github.com/JRH89/vein"
+  },
+  {
+    "name": "serum",
+    "repo": "JRH89/serum",
+    "description": "Effect-aware static HTML API documentation generator (rustdoc for Blood) & llms.txt exporter",
+    "category": "Developer Tools",
+    "url": "https://github.com/JRH89/serum"
+  },
+  {
+    "name": "thorn",
+    "repo": "anomalyco/thorn",
+    "description": "Anomaly's package manager and build system for CLI tools with JavaScript recipes",
+    "category": "Developer Tools",
+    "url": "https://github.com/anomalyco/thorn"
+  },
+  {
+    "name": "bpack",
+    "repo": "anomalyco/bpack",
+    "description": "OCI container image builder written in Blood",
+    "category": "Developer Tools",
+    "url": "https://github.com/anomalyco/bpack"
+  }
+]

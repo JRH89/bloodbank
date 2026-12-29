@@ -27,3 +27,4 @@ jobs:
           ./bloodbank --version
           ./bloodbank search --offline lancet
           ./bloodbank doctor
+          python3 -c 'import json; d=json.load(open("registry.json")); assert isinstance(d, list) and all({"name","repo","description","category","url"} <= set(e) for e in d)'

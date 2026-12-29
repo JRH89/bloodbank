@@ -1,5 +1,6 @@
 namespace bloodbank
 
+pub const BLOODBANK_REGISTRY_URL: str = "https://raw.githubusercontent.com/JRH89/bloodbank/main/registry.json"
 pub const AWESOME_BLOOD_URL: str = "https://raw.githubusercontent.com/neiii/awesome-blood/main/README.md"
 
 /// Curated offline catalog of core Blood CLI tools so `bloodbank` works even offline.
@@ -157,27 +158,31 @@ pub fn search_catalog(query: str, catalog: [CatalogEntry]) -> Vec<CatalogEntry> 
     hits
 }
 
-/// Loads catalog from built-in list + cached/live awesome-blood README.
-pub fn load_catalog(offline: bool) -> Vec<CatalogEntry> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let base = builtin_catalog()
-    let cache_path = std.path.join(blood_home(), "bloodbank-catalog.md")
+/// Parses `registry.json` entries (returns empty Vec on invalid JSON).
+pub fn parse_registry_json(text: str) -> Vec<CatalogEntry> {
+    if text.trim().is_empty() { return [] }
+    std.json.decode<Vec<CatalogEntry>>(text) catch {
+        std.json.Bad { .. } => []
+    }
+}
 
-    let md = ""
+/// Fetches a URL with curl and caches it at `cache_path`, falling back to cached content.
+priv fn fetch_or_cache(url: str, cache_path: str, offline: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let text = ""
     if !offline {
         let cmd = std.sys.command("curl")
         std.sys.arg(mut cmd, "-fsSL")
         std.sys.arg(mut cmd, "--max-time")
         std.sys.arg(mut cmd, "8")
-        std.sys.arg(mut cmd, AWESOME_BLOOD_URL)
+        std.sys.arg(mut cmd, url)
         let res = try std.sys.Process.run_status(cmd)
         if res is .Ok(out) {
             if exit_ok(out.status) && !out.stdout.is_empty() {
-                md = out.stdout
+                text = out.stdout
                 let dir_ok = (try std.sys.Fs.make_dir_all(blood_home())).is_ok()
                 if dir_ok {
-                    let cached_ok = (try std.sys.write_text(cache_path, md)).is_ok()
+                    let cached_ok = (try std.sys.write_text(cache_path, text)).is_ok()
                     if !cached_ok {
-                        // Cache write is optional; live catalog is still returned in memory.
                         let _ = cache_path.len()
                     }
                 }
@@ -185,16 +190,28 @@ pub fn load_catalog(offline: bool) -> Vec<CatalogEntry> needs { std.sys.Env, std
         }
     }
 
-    if md.is_empty() {
+    if text.is_empty() {
         let exists = std.sys.Fs.exists(cache_path) ?? false
         if exists {
-            md = std.sys.Fs.read_text(cache_path) ?? ""
+            text = std.sys.Fs.read_text(cache_path) ?? ""
         }
     }
+    text
+}
 
+/// Loads catalog in priority order: bloodbank `registry.json` -> built-in -> `awesome-blood`.
+pub fn load_catalog(offline: bool) -> Vec<CatalogEntry> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let reg_cache = std.path.join(blood_home(), "bloodbank-registry.json")
+    let reg_text = fetch_or_cache(BLOODBANK_REGISTRY_URL, reg_cache, offline)
+    let reg_entries = parse_registry_json(reg_text)
+
+    let merged = merge_catalogs(reg_entries.view_of(), builtin_catalog().view_of())
+
+    let awesome_cache = std.path.join(blood_home(), "bloodbank-catalog.md")
+    let md = fetch_or_cache(AWESOME_BLOOD_URL, awesome_cache, offline)
     if md.is_empty() {
-        return base
+        return merged
     }
     let extra = parse_awesome_readme(md)
-    merge_catalogs(base.view_of(), extra.view_of())
+    merge_catalogs(merged.view_of(), extra.view_of())
 }

@@ -110,11 +110,31 @@ Add `bloodbank` to your MCP client (Claude Code, Cursor, Antigravity, etc.):
 |---|---|
 | `types.blood` | `ToolSpec`, `CatalogEntry`, `InstalledTool`, `Manifest`, `DoctorCheck`, `DoctorReport`, `BankError`, spec/checksum parsers |
 | `store.blood` | `~/.blood/bloodbank.json` manifest persistence, upsert/remove helpers, default path resolution |
-| `catalog.blood` | Curated offline catalog + live `awesome-blood` Markdown parser, cache, and substring search |
+| `catalog.blood` | Live `registry.json` + built-in catalog + `awesome-blood` Markdown parser, cache, and substring search |
+| `registry.json` | Curated short-name registry (PR your Blood CLI tool here for `bloodbank install <name>`) |
 | `installer.blood` | GitHub Releases prebuilt downloader, `SHA256SUMS.txt` verifier, `blood build` source fallback, `run_doctor` |
 | `mcp.blood` | JSON-RPC 2.0 stdio MCP server (`bloodbank_search`, `bloodbank_install`, `bloodbank_list`, `bloodbank_doctor`) |
 | `main.blood` | CLI (`install`, `search`, `list`, `update`, `uninstall`, `doctor`, `mcp`, `--help`, `--version`) |
 | `bloodbank_tests.blood` | Unit + integration test suite |
+
+## Add Your Tool to the Registry
+
+Any Blood CLI repo already works out of the box with `bloodbank install owner/repo` — no registration needed.
+
+To register a **short name** (so users can run `bloodbank install mytool` and find it in `bloodbank search`), open a PR adding an entry to [`registry.json`](registry.json):
+
+```json
+{
+  "name": "mytool",
+  "repo": "youruser/mytool",
+  "description": "One-line description of your Blood CLI",
+  "category": "Developer Tools",
+  "url": "https://github.com/youruser/mytool"
+}
+```
+
+- **Catalog priority:** `bloodbank` checks `registry.json` first, then falls back to the live [`neiii/awesome-blood`](https://github.com/neiii/awesome-blood) index.
+- **Fast prebuilt installs (optional):** Attach `<name>-linux-x86_64.tar.gz` (and/or `linux-arm64`, `macos-arm64`) plus `SHA256SUMS.txt` to your GitHub Releases and `bloodbank` will verify and install the binary directly instead of compiling from source.
 
 ## Blood DevTools Suite
 
