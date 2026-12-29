@@ -212,7 +212,14 @@ priv fn build_and_install_dir(req: SourceBuildRequest) -> InstalledTool needs { 
     let out_bin = std.path.join(build_tmp, name)
 
     log_step(req.quiet, "building $name ($version) from source with `blood build`...")
-    let _ = run_cmd_checked("blood", ["build", "-o", out_bin.clone()], req.src_dir, "blood build failed for $name")?
+    let cli_pkg = std.path.join(req.src_dir, "cli/package.blood")
+    let has_cli_member = std.sys.Fs.exists(cli_pkg) ?? false
+    if has_cli_member {
+        let entry_name = "${name}_cli.main"
+        let _ = run_cmd_checked("blood", ["build", entry_name, "-o", out_bin.clone()], req.src_dir, "blood build failed for $name")?
+    } else {
+        let _ = run_cmd_checked("blood", ["build", "-o", out_bin.clone()], req.src_dir, "blood build failed for $name")?
+    }
 
     let bin_sha = sha256_file(out_bin)
     let dst = place_binary(out_bin, req.bin_dir, name)?
