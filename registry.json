@@ -35,6 +35,13 @@
     "url": "https://github.com/JRH89/ekg"
   },
   {
+    "name": "aorta",
+    "repo": "JRH89/aorta",
+    "description": "Pure-Blood HTTP router, composable middleware & auto-generated OpenAPI 3.1 framework + CLI + MCP server",
+    "category": "Libraries",
+    "url": "https://github.com/JRH89/aorta"
+  },
+  {
     "name": "thorn",
     "repo": "anomalyco/thorn",
     "description": "Anomaly's package manager and build system for CLI tools with JavaScript recipes",
