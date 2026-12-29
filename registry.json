@@ -28,6 +28,13 @@
     "url": "https://github.com/JRH89/serum"
   },
   {
+    "name": "ekg",
+    "repo": "JRH89/ekg",
+    "description": "Pure-Blood SVG & terminal charting library + CLI + MCP server (7 chart types, 4 themes, 0 deps)",
+    "category": "Libraries",
+    "url": "https://github.com/JRH89/ekg"
+  },
+  {
     "name": "thorn",
     "repo": "anomalyco/thorn",
     "description": "Anomaly's package manager and build system for CLI tools with JavaScript recipes",
