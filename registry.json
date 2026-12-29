@@ -56,6 +56,13 @@
     "url": "https://github.com/JRH89/plasma"
   },
   {
+    "name": "hemos",
+    "repo": "JRH89/hemos",
+    "description": "Coherent capability microkernel OS, sleek zero-bloat tiling desktop, bare-metal x86-64 QEMU boot target & MCP server in pure Blood",
+    "category": "Systems",
+    "url": "https://github.com/JRH89/hemos"
+  },
+  {
     "name": "thorn",
     "repo": "anomalyco/thorn",
     "description": "Anomaly's package manager and build system for CLI tools with JavaScript recipes",
