@@ -49,6 +49,13 @@
     "url": "https://github.com/JRH89/coagulate"
   },
   {
+    "name": "plasma",
+    "repo": "JRH89/plasma",
+    "description": "Pure-Blood UI component kit & design system (shadcn/ui for Blood: 12 components, 4 themes, 0 deps) + CLI + MCP",
+    "category": "Libraries",
+    "url": "https://github.com/JRH89/plasma"
+  },
+  {
     "name": "thorn",
     "repo": "anomalyco/thorn",
     "description": "Anomaly's package manager and build system for CLI tools with JavaScript recipes",
