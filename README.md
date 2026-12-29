@@ -148,6 +148,7 @@ Bloodbank is part of a pure-Blood, zero-dependency developer tooling suite:
 | **[serum](https://jrh89.github.io/serum/)** | Effect-aware static API docs, `llms.txt` exporter & MCP server | [GitHub](https://github.com/JRH89/serum) · [Landing Page](https://jrh89.github.io/serum/) · [blood.so](https://blood.so/project/jrh89--serum/) |
 | **[ekg](https://jrh89.github.io/ekg/)** | Pure-Blood SVG & terminal charting library + CLI + MCP server | [GitHub](https://github.com/JRH89/ekg) · [Landing Page](https://jrh89.github.io/ekg/) |
 | **[aorta](https://jrh89.github.io/aorta/)** | Pure-Blood HTTP router, middleware & OpenAPI 3.1 framework + CLI | [GitHub](https://github.com/JRH89/aorta) · [Landing Page](https://jrh89.github.io/aorta/) |
+| **[coagulate](https://jrh89.github.io/coagulate/)** | Zod-style runtime schema validator & JSON Schema 2020-12 generator | [GitHub](https://github.com/JRH89/coagulate) · [Landing Page](https://jrh89.github.io/coagulate/) |
 
 ## License
 

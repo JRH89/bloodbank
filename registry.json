@@ -42,6 +42,13 @@
     "url": "https://github.com/JRH89/aorta"
   },
   {
+    "name": "coagulate",
+    "repo": "JRH89/coagulate",
+    "description": "Zod-style composable runtime schema validator & JSON Schema 2020-12 generator for Blood + CLI + MCP server",
+    "category": "Libraries",
+    "url": "https://github.com/JRH89/coagulate"
+  },
+  {
     "name": "thorn",
     "repo": "anomalyco/thorn",
     "description": "Anomaly's package manager and build system for CLI tools with JavaScript recipes",
